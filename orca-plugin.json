@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 2,
+  "id": "newapi-quota",
+  "name": "New API 余额",
+  "version": "0.1.0",
+  "description": "只读查询 CC Switch 中已配置 tqm 的 New API 站点，在底部按站显示钱包余额。",
+  "engines": { "orca": ">=1.4.248" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "statusBarItems": [
+      { "id": "site1", "text": "余额查询中…" },
+      { "id": "site2" },
+      { "id": "site3" },
+      { "id": "site4" },
+      { "id": "site5" },
+      { "id": "site6" },
+      { "id": "site7" },
+      { "id": "site8" }
+    ]
+  }
+}
