@@ -1,28 +1,19 @@
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 
-export function sites(db) {
-  return db.prepare(`
-    SELECT name, json_extract(settings_config, '$.env.TQM_ACCOUNT_NAME') AS label,
-           json_extract(settings_config, '$.env.ANTHROPIC_BASE_URL') AS base,
-           json_extract(settings_config, '$.env.TQM_USER_ID') AS uid,
-           json_extract(settings_config, '$.env.TQM_TOKEN') AS token
-    FROM providers
-    WHERE json_valid(settings_config)
-      AND lower(trim(coalesce(json_extract(settings_config, '$.env.TQM_PROVIDER'), ''))) IN ('', 'newapi')
-      AND (token IS NOT NULL OR label IS NOT NULL)
-    ORDER BY sort_index, name
-  `).all()
-}
+const config = join(homedir(), '.claude', 'cc-switch.toml')
 
-function configuredSites() {
-  const db = new DatabaseSync(join(homedir(), '.cc-switch', 'cc-switch.db'), { readOnly: true })
-  try {
-    return sites(db)
-  } finally {
-    db.close()
-  }
+function sites(input) {
+  const python = process.platform === 'win32' ? 'python.exe' : 'python3'
+  const result = spawnSync(python, ['-I', '-S', '-B', 'groups.py'], {
+    cwd: new URL('.', import.meta.url), windowsHide: true, timeout: 5000,
+    input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore']
+  })
+  if (result.status === 65) throw new SyntaxError()
+  if (result.status !== 0) throw new Error()
+  return JSON.parse(result.stdout)
 }
 
 function balance(quota, status) {
@@ -50,9 +41,11 @@ function balance(quota, status) {
 class AuthError extends Error {}
 
 async function query({ base, uid, token }) {
+  if (typeof base !== 'string' || !/^https:\/\//i.test(base) || /[\s\\]/.test(base)) throw new Error()
   const url = new URL(base)
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
-      !/^[1-9]\d*$/.test(uid) || typeof token !== 'string' || !token.trim()) throw new Error()
+      !(typeof uid === 'string' || Number.isSafeInteger(uid)) || !/^[1-9]\d*$/.test(uid) ||
+      typeof token !== 'string' || !token.trim()) throw new Error()
 
   const signal = AbortSignal.timeout(10000)
   async function get(path, headers) {
@@ -72,13 +65,15 @@ async function query({ base, uid, token }) {
   return balance(user.quota, status)
 }
 
-export async function refresh(orca, read = configuredSites) {
+export async function refresh(orca, read = () => readFileSync(config)) {
   let accounts = []
-  let message = '未配置 tqm 站点'
+  let message = '未配置 New API 站点'
   try {
-    accounts = read()
-  } catch {
-    message = '无法读取 CC Switch'
+    accounts = sites(read())
+  } catch (error) {
+    message = error.code === 'ENOENT' ? '找不到 cc-switch.toml'
+      : error instanceof SyntaxError ? 'TOML 格式错误'
+      : error.code ? '无法读取 cc-switch.toml' : '请检查 Python 3.11+'
   }
   const rows = await Promise.all(accounts.map(async (site, index) => {
     const token = typeof site.token === 'string' && site.token.trim()
