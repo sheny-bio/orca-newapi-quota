@@ -17,9 +17,9 @@ function sites(input) {
 }
 
 function balance(quota, status) {
-  const raw = quota + ' quota'
+  const raw = { text: quota + ' quota' }
   const { quota_display_type: type, quota_per_unit: scale } = status
-  if (type === 'TOKENS') return quota + ' tokens'
+  if (type === 'TOKENS') return { text: quota + ' tokens' }
   if (!(Number.isFinite(scale) && scale > 0)) return raw
 
   let unit = type
@@ -34,8 +34,9 @@ function balance(quota, status) {
   if (!(Number.isFinite(rate) && rate > 0)) return raw
   const amount = quota / scale * rate
   if (!Number.isFinite(amount) || (quota !== 0 && !amount)) return raw
-  if (amount && Math.abs(amount) < 0.01) return Number(amount.toPrecision(3)) + ' ' + unit
-  return amount.toFixed(2) + ' ' + unit
+  if (type === 'CNY') return { text: '¥' + amount.toFixed(2), low: amount < 50 }
+  const value = amount && Math.abs(amount) < 0.01 ? Number(amount.toPrecision(3)) : amount.toFixed(2)
+  return { text: value + ' ' + unit }
 }
 
 class AuthError extends Error {}
@@ -57,12 +58,15 @@ async function query({ base, uid, token }) {
     if (body?.success !== true || !body.data) throw new Error()
     return body.data
   }
-  const [user, status] = await Promise.all([
+  // Finish both requests before letting a new refresh start, even on an auth error.
+  const [account, status] = await Promise.allSettled([
     get('/api/user/self', { Authorization: 'Bearer ' + token.trim(), 'New-Api-User': String(uid) }),
-    get('/api/status').catch(() => ({}))
+    get('/api/status')
   ])
+  if (account.status === 'rejected') throw account.reason
+  const user = account.value
   if (!Number.isSafeInteger(user.quota) || String(user.id) !== String(uid)) throw new Error()
-  return balance(user.quota, status)
+  return balance(user.quota, status.value ?? {})
 }
 
 export async function refresh(orca, read = () => readFileSync(config)) {
@@ -81,32 +85,47 @@ export async function refresh(orca, read = () => readFileSync(config)) {
       /^[\p{L}\p{N} ._()-]+$/u.test(s) && s.trim() && !(token && s.includes(token)))
       ?.trim() || '站点' + (index + 1)
     try {
-      return { text: name + ' ' + await query(site), tone: 'neutral' }
+      const { text, low } = await query(site)
+      return { text: (low ? '⚠ ' : '') + name + ' ' + text, tone: low ? 'warning' : 'accent' }
     } catch (error) {
       const reason = error instanceof AuthError ? '认证失败'
         : /CERT|SELF_SIGNED/.test(error?.cause?.code) ? '证书异常' : '不可用'
-      return { text: name + ' ' + reason, tone: 'warning' }
+      return { text: name + ' ' + reason, tone: 'danger' }
     }
   }))
-  if (!rows.length) rows.push({ text: message, tone: 'warning' })
-  // Orca allows eight items per plugin.
+  if (!rows.length) rows.push({ text: message, tone: 'danger' })
+  // Orca retains omitted icons, so always replace the refresh icon when slot 8 is reused.
   if (rows.length > 8) {
     const rest = rows.splice(7)
-    const tooltip = rest.map(r => r.text).join(' · ')
-    rows.push({ text: '另 ' + rest.length + ' 站', tooltip: tooltip.length > 256 ? tooltip.slice(0, 255) + '…' : tooltip })
+    const low = rest.some(r => r.tone === 'warning')
+    rows.push({
+      text: (low ? '⚠ ' : '') + '另 ' + rest.length + ' 站', icon: 'layers',
+      tone: low ? 'warning' : rest.some(r => r.tone === 'danger') ? 'danger' : 'accent',
+      tooltip: rest.map(r => r.text).join(' · ')
+    })
+  } else if (rows.length === 8) {
+    rows[7].icon = 'globe'
+  } else {
+    rows[7] = { text: '', icon: 'refresh', tone: 'neutral' }
   }
   await Promise.all(Array.from({ length: 8 }, (_, i) => {
     const row = rows[i]
+    const hint = row?.tone === 'warning' ? '低于 ¥50 · 点击刷新全部' : '点击刷新全部'
+    const tooltip = row?.text ? hint + ' · ' + (row.tooltip ?? row.text) : hint
     return orca.host.call('statusBar.update', {
       id: 'site' + (i + 1), visible: !!row,
-      ...(row && { tone: 'neutral', tooltip: row.text, ...row })
+      ...(row && { ...row, tooltip: tooltip.length > 256 ? tooltip.slice(0, 255) + '…' : tooltip })
     })
   }))
 }
 
 let timer
-export default function activate(orca) {
-  const update = () => refresh(orca).catch(() => console.warn('余额状态栏刷新失败'))
+export default function activate(orca, read) {
+  let running
+  const update = () => running ??= refresh(orca, read)
+    .catch(() => console.warn('余额状态栏刷新失败'))
+    .finally(() => { running = undefined })
+  orca.commands.register('refresh', update)
   timer = setInterval(update, 5 * 60 * 1000)
   void update()
 }

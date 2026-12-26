@@ -2,22 +2,23 @@
   "manifestVersion": 2,
   "id": "newapi-quota",
   "name": "New API 余额",
-  "version": "0.2.0",
-  "description": "只读 cc-switch.toml 中的 New API 分组，每五分钟按站查询并显示钱包余额。",
+  "version": "0.3.0",
+  "description": "按站显示 New API 钱包余额，人民币低于 50 元时提醒。每五分钟自动刷新，也可点击刷新。",
   "engines": { "orca": ">=1.4.248" },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "src/worker.mjs",
   "contributes": {
+    "commands": [{ "id": "refresh", "title": "刷新 New API 余额" }],
     "statusBarItems": [
-      { "id": "site1", "text": "余额查询中…" },
-      { "id": "site2" },
-      { "id": "site3" },
-      { "id": "site4" },
-      { "id": "site5" },
-      { "id": "site6" },
-      { "id": "site7" },
-      { "id": "site8" }
+      { "id": "site1", "command": "refresh", "text": "余额查询中…" },
+      { "id": "site2", "command": "refresh" },
+      { "id": "site3", "command": "refresh" },
+      { "id": "site4", "command": "refresh" },
+      { "id": "site5", "command": "refresh" },
+      { "id": "site6", "command": "refresh" },
+      { "id": "site7", "command": "refresh" },
+      { "id": "site8", "command": "refresh" }
     ]
   }
 }

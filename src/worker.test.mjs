@@ -1,5 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { refresh } from './worker.mjs'
+import activate, { deactivate, refresh } from './worker.mjs'
 
 test('reads all New API groups and isolates credentials, errors and units', async () => {
   const names = ['78code', 'ikun', 'third', 'offline', 'bad', 'plain', 'auth', 'tls', 'other']
@@ -42,10 +42,14 @@ TQM_PROVIDER = "${name === 'other' ? 'sub2api' : ' NewAPI '}"
     const rows = host.callsOf('statusBar.update')
     assert.equal(requests.length, 16)
     assert.deepEqual(rows.filter(r => r.visible).map(r => r.text), [
-      '78code 70.00 CNY', 'ikun 0.00 USD', 'third 30.00 点', 'offline 不可用',
+      '78code ¥70.00', 'ikun 0.00 USD', 'third 30.00 点', 'offline 不可用',
       'bad 不可用', 'plain 1000 quota', 'auth 认证失败', 'tls 证书异常'
     ])
     assert.equal(rows.length, 8)
+    assert.deepEqual(rows.map(r => r.tone), [
+      'accent', 'accent', 'accent', 'danger', 'danger', 'accent', 'danger', 'danger'
+    ])
+    assert.equal(rows[7].icon, 'globe')
     assert(!JSON.stringify(rows).match(/fake-|sensitive/))
   } finally {
     globalThis.fetch = original
@@ -74,10 +78,67 @@ TQM_USER_ID = nan
 TQM_TOKEN = "private"
 `)
     assert.equal(requested, false)
-    assert.deepEqual(calls.filter(r => r.visible).map(r => r.text),
+    assert.deepEqual(calls.filter(r => r.visible && r.icon !== 'refresh').map(r => r.text),
       ['站点1 不可用', 'one 不可用', 'two 不可用', 'three 不可用'])
   } finally {
     globalThis.fetch = original
+  }
+})
+
+test('refresh shares pending work, re-reads groups and reuses the eighth slot', async () => {
+  const original = globalThis.fetch
+  const host = mockHost({ results: { 'statusBar.update': { ok: true } } })
+  let count = 5
+  let reads = 0
+  const read = () => {
+    reads++
+    return Array.from({ length: count }, (_, i) => `
+[s${i}]
+ANTHROPIC_BASE_URL = "https://s${i}.invalid"
+TQM_USER_ID = 1
+TQM_TOKEN = "fake"`).join('\n')
+  }
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  globalThis.fetch = async input => {
+    await pending
+    const i = Number(new URL(input).hostname.split('.')[0].slice(1))
+    const data = input.endsWith('/self') ? { id: 1, quota: [239340, 49990, 50000, 5, 49999][i] ?? 0 } : {
+      quota_display_type: i === 3 ? 'TOKENS' : 'CNY', quota_per_unit: 1000, usd_exchange_rate: 1
+    }
+    return Response.json({ success: true, data })
+  }
+  let worker
+  try {
+    worker = await mountWorker({ default: orca => activate(orca, read), deactivate },
+      { host, commands: ['refresh'] })
+    const clicks = [worker.command('refresh'), worker.command('refresh')]
+    release()
+    await Promise.all(clicks)
+    assert.equal(reads, 1)
+    const rows = host.callsOf('statusBar.update')
+    assert.equal(rows.length, 8)
+    assert.deepEqual(rows.filter(r => r.visible).map(r => [r.text, r.tone]), [
+      ['s0 ¥239.34', 'accent'], ['⚠ s1 ¥49.99', 'warning'], ['s2 ¥50.00', 'accent'],
+      ['s3 5 tokens', 'accent'], ['⚠ s4 ¥50.00', 'warning'], ['', 'neutral']
+    ])
+    assert.equal(rows[7].icon, 'refresh')
+    for (const [size, icon, text] of [[8, 'globe', '⚠ s7 ¥0.00'], [9, 'layers', '⚠ 另 2 站'],
+      [40, 'layers', '⚠ 另 33 站'], [1, 'refresh', '']]) {
+      count = size
+      await worker.command('refresh')
+      const last = host.callsOf('statusBar.update').at(-1)
+      assert.equal(last.icon, icon)
+      assert.equal(last.text, text)
+      assert(last.tooltip.includes('点击刷新全部') && last.tooltip.length <= 256)
+      if (size === 9) assert(last.tooltip.includes('⚠ s7 ¥0.00 · ⚠ s8 ¥0.00'))
+    }
+    assert.equal(reads, 5)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    release()
+    globalThis.fetch = original
+    await worker?.deactivate()
   }
 })
 
